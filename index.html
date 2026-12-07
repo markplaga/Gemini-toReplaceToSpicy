@@ -1,0 +1,379 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Prompt to Batch</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#f3f3fa;background:#11111b;line-height:1.5;--muted:#b1b2c7;--line:#414258;--accent:#c9bcff;--panel:#1d1e2e}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+main{max-width:1120px;margin:auto;padding:clamp(1rem,5vw,4.25rem)}
+header{margin-bottom:1.75rem}
+h1,h2,p{margin-top:0}
+h1{font-size:clamp(2.25rem,5.5vw,4rem);letter-spacing:-.065em;line-height:1.05;margin-bottom:.6rem}
+h2{font-size:1.2rem;margin-bottom:1rem}
+header p,.hint,small{color:var(--muted)}
+.workspace{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr);gap:1rem;align-items:start}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:1.1rem;padding:clamp(1rem,3vw,1.65rem);min-width:0}
+fieldset{border:0;margin:0;padding:0;min-width:0}
+legend,.field{font-weight:650;margin-bottom:.5rem}
+.choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.65rem}
+.choices label{position:relative;display:flex;align-items:center;gap:.65rem;border:1px solid var(--line);border-radius:.65rem;padding:.7rem;cursor:pointer;font-size:.9rem}
+.choices label:has(input:checked){border-color:var(--accent);background:#30294b}
+.choices label:has(input:focus-visible){outline:2px solid white;outline-offset:3px}
+.choices input{position:absolute;width:1px;height:1px;opacity:0}
+.choices small{display:block}
+.shape{display:block;border:2px solid var(--accent);border-radius:.2rem;flex:none}
+.landscape{width:1.9rem;height:1.15rem}
+.portrait{width:1.15rem;height:1.9rem;margin-inline:.375rem}
+.field{display:block;margin-top:1.1rem}
+textarea,input[type=password]{font:inherit;color:inherit;background:#151622;border:1px solid var(--line);border-radius:.55rem;width:100%;padding:.7rem .8rem}
+textarea{resize:vertical;min-height:4rem}
+textarea::placeholder{color:#a0a2ba}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.hint{font-size:.9rem;margin:.45rem 0 .9rem}
+a{color:var(--accent);text-underline-offset:.15em}
+details{border-top:1px solid var(--line);padding-top:.75rem;margin-top:.9rem}
+summary{cursor:pointer}
+summary span{font-size:.9rem;color:var(--muted);margin-left:.35rem}
+.actions,.results-head,#downloads{display:flex;gap:.7rem;flex-wrap:wrap;align-items:center}
+.actions{margin-top:1.2rem}
+button{border:1px solid transparent;border-radius:.55rem;padding:.65rem 1rem;font:inherit;font-weight:700;color:#1a1231;background:var(--accent);cursor:pointer}
+button.secondary{border-color:var(--line);background:transparent;color:inherit}
+button:disabled{opacity:.6;cursor:wait}
+ol{margin:0;padding:0;list-style:none}
+li{display:flex;justify-content:space-between;gap:.6rem;padding:.65rem 0;border-bottom:1px solid var(--line)}
+li span{font-size:.9rem;color:var(--muted)}
+li[data-state="Running"] span{color:var(--accent)}
+li[data-state="Complete"] span{color:#9ee6c4}
+li[data-state="Failed"] span,#status.error{color:#ffb2b9}
+#status{margin:.85rem 0 0;overflow-wrap:anywhere}
+pre{font:inherit;font-size:.875rem;white-space:pre-wrap;overflow-wrap:anywhere;max-height:18rem;overflow:auto}
+.results{margin-top:1rem}
+.results-head{justify-content:space-between;margin-bottom:.5rem}
+.results-head h2{margin:0}
+#batch-summary{color:var(--muted);margin-bottom:.75rem;white-space:pre-line}
+#gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));gap:1rem}
+figure{margin:0;min-width:0}
+figure img{width:100%;max-height:34rem;object-fit:contain;background:#141520;border-radius:.55rem;display:block}
+figcaption{font-size:.875rem;color:var(--muted);padding-top:.35rem;overflow-wrap:anywhere}
+@media(max-width:720px){.workspace{grid-template-columns:minmax(0,1fr)}}
+</style>
+<script type="module">
+const spaces = {
+  gemma: 'https://markpaulm-gemma-4-31b-it-abliterated.hf.space',
+  words: 'https://marktheartist-word-pairs.hf.space',
+  krea: 'https://marktheartist-spicy-krea2.hf.space',
+};
+const formats = { '16:9': [1344, 768], '9:16': [768, 1344] };
+const stageNames = ['Gemma', 'Word Pairs', 'Spicy Krea2'];
+const byId = (id) => document.getElementById(id);
+const form = byId('generator');
+const steps = [...byId('steps').children];
+const status = byId('status');
+let activeRun;
+let draft;
+
+function setStage(index, state) {
+  steps[index].dataset.state = state;
+  steps[index].querySelector('span').textContent = state;
+}
+
+function showText(id, value) {
+  const detail = byId(id);
+  detail.querySelector('pre').textContent = value;
+  detail.hidden = !value;
+}
+
+function checkedMessage(message) {
+  return typeof message === 'string' ? message.trim().slice(0, 700) : '';
+}
+
+async function requireOK(response) {
+  if (response.ok) return;
+  const info = await response.json().catch(() => ({}));
+  const detail = checkedMessage(info.error ?? info.detail);
+  const access = [401, 403].includes(response.status)
+    ? ' Check that your Hugging Face token has access to this Space.'
+    : '';
+  throw new Error(`Hugging Face returned HTTP ${response.status}.${access}${detail ? ' ' + detail : ''}`);
+}
+
+async function gradio(space, endpoint, data, token, signal) {
+  const path = `${space}/gradio_api/call/${endpoint}`;
+  const headers = { Authorization: `Bearer ${token}` };
+  const queued = await fetch(path, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ data }),
+    redirect: 'error',
+    signal,
+  });
+  await requireOK(queued);
+  const { event_id: id } = await queued.json();
+  if (typeof id !== 'string' || !id) throw new Error('The Space did not return a job ID.');
+  const response = await fetch(`${path}/${encodeURIComponent(id)}`, { headers, signal, redirect: 'error' });
+  await requireOK(response);
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let lastOutput;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const events = buffer.split(/\r?\n\r?\n/);
+      buffer = done ? '' : events.pop();
+      for (const event of events) {
+        const lines = event.split(/\r?\n/);
+        const kind = lines.find((line) => line.startsWith('event:'))?.slice(6).trim();
+        const dataLines = lines.filter((line) => line.startsWith('data:'));
+        if (!dataLines.length || !['generating', 'complete', 'error'].includes(kind)) continue;
+        const result = JSON.parse(dataLines.map((line) => line.slice(5).trimStart()).join('\n'));
+        if (kind === 'error') {
+          throw new Error(checkedMessage(result?.message ?? result?.error ?? result)
+            || 'The Space reported an error without details. Check Space availability and your Hugging Face quota.');
+        }
+        if (kind === 'complete') {
+          const output = result ?? lastOutput;
+          if (!Array.isArray(output)) throw new Error('The Space returned an unexpected result.');
+          return output;
+        }
+        lastOutput = result;
+      }
+      if (done) throw new Error('The Space closed the connection before completing the job.');
+    }
+  } finally {
+    await reader.cancel().catch(() => {});
+  }
+}
+
+function extractReply(output) {
+  const message = Array.isArray(output[1])
+    ? output[1].findLast((entry) => entry.role === 'assistant')
+    : null;
+  const content = message?.content;
+  const reply = typeof content === 'string'
+    ? content
+    : Array.isArray(content)
+      ? content.filter((part) => part.type === 'text' && typeof part.text === 'string').map((part) => part.text).join('\n')
+      : '';
+  if (!reply.trim()) throw new Error('Gemma returned no text for the batch.');
+  return reply.trim();
+}
+
+function profileTable(value) {
+  const rows = Array.isArray(value) ? value : (value?.data ?? value?.value?.data ?? value?.value);
+  if (!Array.isArray(rows) || rows.some((row) => !Array.isArray(row) || row.length !== 2)) {
+    throw new Error('The profile needs two columns, with the text to find and its replacement.');
+  }
+  const data = rows.map(([find, replacement]) => [String(find ?? ''), String(replacement ?? '')])
+    .filter(([find]) => find.trim() !== '');
+  if (!data.length) throw new Error('The stand profile contains no replacement pairs.');
+  return { headers: ['Find', 'Replace with'], data, metadata: null };
+}
+
+function parsePairs(text) {
+  if (/^(\[|\{)/.test(text.trimStart())) {
+    try {
+      return profileTable(JSON.parse(text));
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new Error('The replacement pairs contain invalid JSON.');
+      throw error;
+    }
+  }
+  const rows = text.split(/\r?\n/).filter((line) => line.trim()).map((line) => line.split('\t'));
+  if (rows[0]?.[0].trim().toLowerCase() === 'find' && rows[0]?.[1]?.trim().toLowerCase() === 'replace with') {
+    rows.shift();
+  }
+  return profileTable(rows);
+}
+
+async function loadStand(token, signal) {
+  try {
+    const output = await gradio(spaces.words, 'load_project', ['stand'], token, signal);
+    if (output[0] !== 'stand') throw new Error('Saved project unavailable.');
+    return profileTable(output[1]);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    byId('profile').open = true;
+    throw new Error('Word Pairs did not return the saved stand profile. Paste its replacement pairs under Word Pairs profile and run again.');
+  }
+}
+
+function fileURL(file) {
+  if (!file || typeof file !== 'object') return null;
+  const path = file.url ?? (file.path && '/gradio_api/file=' + encodeURI(file.path));
+  if (typeof path !== 'string') return null;
+  try {
+    const url = new URL(path, spaces.krea);
+    if (url.origin !== spaces.krea || !/^\/(gradio_api\/)?file=/.test(url.pathname)) return null;
+    return url.href;
+  } catch {
+    return null;
+  }
+}
+
+function showBatch(output) {
+  const [gallery, zip, manifest, summary] = output;
+  const figures = [];
+  for (const item of Array.isArray(gallery) ? gallery : []) {
+    const [file, caption] = Array.isArray(item) ? item : [item?.image ?? item, item?.caption];
+    const url = fileURL(file);
+    if (!url) continue;
+    const figure = document.createElement('figure');
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = caption || `Batch image ${figures.length + 1}`;
+    image.loading = 'lazy';
+    const label = document.createElement('figcaption');
+    label.textContent = caption || image.alt;
+    figure.append(image, label);
+    figures.push(figure);
+  }
+  const downloads = [];
+  for (const [file, label] of [[zip, 'Images ZIP'], [manifest, 'Generation manifest']]) {
+    const url = fileURL(file);
+    if (!url) continue;
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = label;
+    downloads.push(link);
+  }
+  byId('gallery').replaceChildren(...figures);
+  byId('downloads').replaceChildren(...downloads);
+  byId('batch-summary').textContent = typeof summary === 'string'
+    ? summary.replace(/\*\*/g, '') : `${figures.length} images returned.`;
+  byId('results').hidden = false;
+  return figures.length;
+}
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (activeRun) return;
+  const token = byId('token').value.trim();
+  const request = byId('request').value.trim();
+  if (!token || !request) {
+    status.textContent = 'Enter your request and a Hugging Face token.';
+    status.classList.add('error');
+    return;
+  }
+  const ratio = new FormData(form).get('ratio');
+  const pairs = byId('pairs').value;
+  const [width, height] = formats[ratio];
+  const controller = new AbortController();
+  const { signal } = controller;
+  activeRun = controller;
+  byId('inputs').disabled = true;
+  byId('run').disabled = true;
+  byId('stop').hidden = false;
+  byId('results').hidden = true;
+  status.classList.remove('error');
+  status.textContent = 'Running your batch…';
+  let stage = 0;
+  if (draft?.request !== request) draft = { request };
+  steps.forEach((_, index) => setStage(index, 'Waiting'));
+  showText('gemma-output', draft.reply);
+  showText('word-output', '');
+  try {
+    if (!draft.reply) {
+      setStage(stage, 'Running');
+      const output = await gradio(spaces.gemma, 'chat', [
+        request, [], null, false,
+        'Write image-generation prompts in response to the user’s request. Return one complete prompt per line, without numbers, bullets, headings, code fences, or commentary. If the user asks for one image, return one line.',
+        1000, 1, 0.95, 64, 1,
+      ], token, signal);
+      draft.reply = extractReply(output);
+      showText('gemma-output', draft.reply);
+    }
+    setStage(stage, 'Complete');
+    stage = 1;
+    setStage(stage, 'Running');
+    const table = pairs.trim() ? parsePairs(pairs) : await loadStand(token, signal);
+    const [processed] = await gradio(spaces.words, 'change_text',
+      [draft.reply, table, false, false, false], token, signal);
+    if (typeof processed !== 'string' || !processed.trim()) throw new Error('Word Pairs returned no text to generate.');
+    showText('word-output', processed);
+    setStage(stage, 'Complete');
+    stage = 2;
+    setStage(stage, 'Running');
+    const output = await gradio(spaces.krea, 'generate_batch', [
+      null, processed, 1, width, height, -1, 8, 1, 'Euler', false,
+      'krea2_darkbrush.safetensors', 0.8, 'monochrome ink wash style', false, false, 512,
+    ], token, signal);
+    const count = showBatch(output);
+    if (count === 0) throw new Error('Krea returned no images. See the batch summary below.');
+    setStage(stage, 'Complete');
+    status.textContent = `Batch complete. ${count} ${count === 1 ? 'image' : 'images'} returned.`;
+    draft = undefined;
+  } catch (error) {
+    setStage(stage, signal.aborted ? 'Stopped' : 'Failed');
+    status.classList.toggle('error', !signal.aborted);
+    status.textContent = signal.aborted
+      ? 'Stopped waiting. A job the Space already accepted may still finish there.'
+      : `${stageNames[stage]}: ${String(error.message).split(token).join('[token]')}`;
+  } finally {
+    activeRun = undefined;
+    byId('inputs').disabled = false;
+    byId('run').disabled = false;
+    byId('stop').hidden = true;
+  }
+});
+
+byId('stop').addEventListener('click', () => activeRun?.abort());
+</script>
+</head>
+<body>
+<main>
+  <header><h1>Prompt to Batch</h1><p>Turn a request into a batch of images with Gemma, Word Pairs, and Spicy Krea2.</p></header>
+  <div class="workspace">
+    <form id="generator" class="panel">
+      <fieldset id="inputs">
+        <fieldset class="ratios">
+          <legend>Image format</legend>
+          <div class="choices">
+            <label><input type="radio" name="ratio" value="16:9" checked><span class="shape landscape"></span><span><strong>16:9</strong> Landscape<small>1344 × 768</small></span></label>
+            <label><input type="radio" name="ratio" value="9:16"><span class="shape portrait"></span><span><strong>9:16</strong> Portrait<small>768 × 1344</small></span></label>
+          </div>
+        </fieldset>
+        <label class="field" for="request">Your request</label>
+        <textarea id="request" rows="6" required placeholder="Describe what you want Gemma to create. For example, ask for three image prompts about an Oakland crow at dawn."></textarea>
+        <label class="field" for="token">Hugging Face token</label>
+        <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
+        <p class="hint">Used for these Spaces during this visit. <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Get a token</a></p>
+        <details id="profile">
+          <summary><strong>Word Pairs profile</strong> <span>stand · ignore case</span></summary>
+          <p class="hint">If Word Pairs requires sign-in for saved projects, open <a href="https://huggingface.co/spaces/MarkTheArtist/word-pairs" target="_blank" rel="noopener noreferrer">Word Pairs</a>, load <code>stand</code>, and paste its replacement pairs here. The page tries the saved project when this field is empty.</p>
+          <label class="field" for="pairs">Replacement pairs from stand</label>
+          <textarea id="pairs" rows="4" spellcheck="false" placeholder='Paste two tab-separated columns or JSON such as [["find", "replace with"]].'></textarea>
+        </details>
+      </fieldset>
+      <div class="actions">
+        <button type="submit" id="run">Generate batch</button>
+        <button type="button" id="stop" class="secondary" hidden>Stop waiting</button>
+      </div>
+    </form>
+    <aside class="panel" aria-labelledby="progress-heading">
+      <h2 id="progress-heading">Progress</h2>
+      <ol id="steps">
+        <li><strong>Gemma</strong><span>Waiting</span></li>
+        <li><strong>Word Pairs</strong><span>Waiting</span></li>
+        <li><strong>Spicy Krea2</strong><span>Waiting</span></li>
+      </ol>
+      <p id="status" role="status" aria-live="polite"></p>
+      <details id="gemma-output" hidden><summary>Gemma response</summary><pre></pre></details>
+      <details id="word-output" hidden><summary>Processed prompts</summary><pre></pre></details>
+    </aside>
+  </div>
+  <section class="panel results" id="results" hidden aria-labelledby="results-heading">
+    <div class="results-head"><h2 id="results-heading">Batch results</h2><div id="downloads"></div></div>
+    <p id="batch-summary"></p>
+    <div id="gallery"></div>
+  </section>
+</main>
+</body>
+</html>
