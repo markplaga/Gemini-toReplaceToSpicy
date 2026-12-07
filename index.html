@@ -191,18 +191,6 @@ function parsePairs(text) {
   return profileTable(rows);
 }
 
-async function loadStand(token, signal) {
-  try {
-    const output = await gradio(spaces.words, 'load_project', ['stand'], token, signal);
-    if (output[0] !== 'stand') throw new Error('Saved project unavailable.');
-    return profileTable(output[1]);
-  } catch (error) {
-    if (signal.aborted) throw error;
-    byId('profile').open = true;
-    throw new Error('Word Pairs did not return the saved stand profile. Paste its replacement pairs under Word Pairs profile and run again.');
-  }
-}
-
 function fileURL(file) {
   if (!file || typeof file !== 'object') return null;
   const path = file.url ?? (file.path && '/gradio_api/file=' + encodeURI(file.path));
@@ -263,7 +251,15 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   const ratio = new FormData(form).get('ratio');
-  const pairs = byId('pairs').value;
+  let table;
+  try {
+    table = parsePairs(byId('pairs').value);
+  } catch (error) {
+    status.textContent = 'Word Pairs: ' + error.message;
+    status.classList.add('error');
+    byId('pairs').focus();
+    return;
+  }
   const [width, height] = formats[ratio];
   const controller = new AbortController();
   const { signal } = controller;
@@ -293,7 +289,6 @@ form.addEventListener('submit', async (event) => {
     setStage(stage, 'Complete');
     stage = 1;
     setStage(stage, 'Running');
-    const table = pairs.trim() ? parsePairs(pairs) : await loadStand(token, signal);
     const [processed] = await gradio(spaces.words, 'change_text',
       [draft.reply, table, false, false, false], token, signal);
     if (typeof processed !== 'string' || !processed.trim()) throw new Error('Word Pairs returned no text to generate.');
@@ -345,12 +340,11 @@ byId('stop').addEventListener('click', () => activeRun?.abort());
         <label class="field" for="token">Hugging Face token</label>
         <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
         <p class="hint">Used for these Spaces during this visit. <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Get a token</a></p>
-        <details id="profile">
-          <summary><strong>Word Pairs profile</strong> <span>stand · ignore case</span></summary>
-          <p class="hint">If Word Pairs requires sign-in for saved projects, open <a href="https://huggingface.co/spaces/MarkTheArtist/word-pairs" target="_blank" rel="noopener noreferrer">Word Pairs</a>, load <code>stand</code>, and paste its replacement pairs here. The page tries the saved project when this field is empty.</p>
+        <div id="profile">
           <label class="field" for="pairs">Replacement pairs from stand</label>
-          <textarea id="pairs" rows="4" spellcheck="false" placeholder='Paste two tab-separated columns or JSON such as [["find", "replace with"]].'></textarea>
-        </details>
+          <p class="hint">Open <a href="https://huggingface.co/spaces/MarkTheArtist/word-pairs" target="_blank" rel="noopener noreferrer">Word Pairs</a>, sign in, load <code>stand</code>, and copy the two columns into this field. The batch applies these pairs with case matching off.</p>
+          <textarea id="pairs" rows="4" spellcheck="false" required placeholder='Paste two tab-separated columns or JSON such as [["find", "replace with"]].'></textarea>
+        </div>
       </fieldset>
       <div class="actions">
         <button type="submit" id="run">Generate batch</button>
