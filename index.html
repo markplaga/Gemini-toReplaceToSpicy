@@ -164,31 +164,28 @@ function extractReply(output) {
   return reply.trim();
 }
 
-function profileTable(value) {
-  const rows = Array.isArray(value) ? value : (value?.data ?? value?.value?.data ?? value?.value);
-  if (!Array.isArray(rows) || rows.some((row) => !Array.isArray(row) || row.length !== 2)) {
-    throw new Error('The profile needs two columns, with the text to find and its replacement.');
+async function loadStand(token, signal) {
+  const response = await fetch('https://huggingface.co/datasets/MarkTheArtist/word-pairs-projects/raw/main/projects.json', {
+    headers: { Authorization: 'Bearer ' + token },
+    cache: 'no-store',
+    credentials: 'omit',
+    redirect: 'error',
+    signal,
+  });
+  if ([401, 403, 404].includes(response.status)) {
+    throw new Error('Hugging Face returned HTTP ' + response.status + '. Use a token from MarkTheArtist with read access to the private word-pairs-projects dataset.');
   }
-  const data = rows.map(([find, replacement]) => [String(find ?? ''), String(replacement ?? '')])
-    .filter(([find]) => find.trim() !== '');
-  if (!data.length) throw new Error('The stand profile contains no replacement pairs.');
+  if (!response.ok) throw new Error('The saved-profile request returned HTTP ' + response.status + '.');
+  const store = await response.json();
+  const pairs = store?.projects?.stand?.pairs;
+  if (!Array.isArray(pairs)) throw new Error('The projects file does not contain the saved profile named stand.');
+  if (pairs.some((row) => !Array.isArray(row) || row.length !== 2)) {
+    throw new Error('The stand profile contains a replacement pair with an invalid format.');
+  }
+  const data = pairs.map(([find, replacement]) => [String(find ?? ''), String(replacement ?? '')])
+    .filter(([find]) => find.trim());
+  if (!data.length) throw new Error('The saved stand profile has no replacement pairs.');
   return { headers: ['Find', 'Replace with'], data, metadata: null };
-}
-
-function parsePairs(text) {
-  if (/^(\[|\{)/.test(text.trimStart())) {
-    try {
-      return profileTable(JSON.parse(text));
-    } catch (error) {
-      if (error instanceof SyntaxError) throw new Error('The replacement pairs contain invalid JSON.');
-      throw error;
-    }
-  }
-  const rows = text.split(/\r?\n/).filter((line) => line.trim()).map((line) => line.split('\t'));
-  if (rows[0]?.[0].trim().toLowerCase() === 'find' && rows[0]?.[1]?.trim().toLowerCase() === 'replace with') {
-    rows.shift();
-  }
-  return profileTable(rows);
 }
 
 function fileURL(file) {
@@ -251,15 +248,6 @@ form.addEventListener('submit', async (event) => {
     return;
   }
   const ratio = new FormData(form).get('ratio');
-  let table;
-  try {
-    table = parsePairs(byId('pairs').value);
-  } catch (error) {
-    status.textContent = 'Word Pairs: ' + error.message;
-    status.classList.add('error');
-    byId('pairs').focus();
-    return;
-  }
   const [width, height] = formats[ratio];
   const controller = new AbortController();
   const { signal } = controller;
@@ -270,12 +258,16 @@ form.addEventListener('submit', async (event) => {
   byId('results').hidden = true;
   status.classList.remove('error');
   status.textContent = 'Running your batch…';
-  let stage = 0;
+  let stage = -1;
   if (draft?.request !== request) draft = { request };
   steps.forEach((_, index) => setStage(index, 'Waiting'));
   showText('gemma-output', draft.reply);
   showText('word-output', '');
   try {
+    status.textContent = 'Loading the saved stand profile…';
+    const table = await loadStand(token, signal);
+    status.textContent = 'Loaded stand with ' + table.data.length + ' replacement pairs. Running your batch…';
+    stage = 0;
     if (!draft.reply) {
       setStage(stage, 'Running');
       const output = await gradio(spaces.gemma, 'chat', [
@@ -306,11 +298,11 @@ form.addEventListener('submit', async (event) => {
     status.textContent = `Batch complete. ${count} ${count === 1 ? 'image' : 'images'} returned.`;
     draft = undefined;
   } catch (error) {
-    setStage(stage, signal.aborted ? 'Stopped' : 'Failed');
+    if (stage >= 0) setStage(stage, signal.aborted ? 'Stopped' : 'Failed');
     status.classList.toggle('error', !signal.aborted);
     status.textContent = signal.aborted
       ? 'Stopped waiting. A job the Space already accepted may still finish there.'
-      : `${stageNames[stage]}: ${String(error.message).split(token).join('[token]')}`;
+      : `${stageNames[stage] ?? 'Word Pairs profile'}: ${String(error.message).split(token).join('[token]')}`;
   } finally {
     activeRun = undefined;
     byId('inputs').disabled = false;
@@ -340,11 +332,7 @@ byId('stop').addEventListener('click', () => activeRun?.abort());
         <label class="field" for="token">Hugging Face token</label>
         <input id="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" required>
         <p class="hint">Used for these Spaces during this visit. <a href="https://huggingface.co/settings/tokens" target="_blank" rel="noopener noreferrer">Get a token</a></p>
-        <div id="profile">
-          <label class="field" for="pairs">Replacement pairs from stand</label>
-          <p class="hint">Open <a href="https://huggingface.co/spaces/MarkTheArtist/word-pairs" target="_blank" rel="noopener noreferrer">Word Pairs</a>, sign in, load <code>stand</code>, and copy the two columns into this field. The batch applies these pairs with case matching off.</p>
-          <textarea id="pairs" rows="4" spellcheck="false" required placeholder='Paste two tab-separated columns or JSON such as [["find", "replace with"]].'></textarea>
-        </div>
+        <p class="hint"><strong>Word Pairs profile</strong> · stand · ignore case. The token needs read access to MarkTheArtist’s private Word Pairs projects dataset.</p>
       </fieldset>
       <div class="actions">
         <button type="submit" id="run">Generate batch</button>
