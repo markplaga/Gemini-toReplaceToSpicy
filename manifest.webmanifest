@@ -2,7 +2,7 @@
   "id": "./",
   "name": "Prompt to Batch",
   "short_name": "Prompt Batch",
-  "description": "Turn one prompt into a batch of image prompts and render them.",
+  "description": "Turn a list of prompts into a batch of images.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
